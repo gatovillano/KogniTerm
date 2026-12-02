@@ -20,7 +20,7 @@
     "solid-js": "1.9.17"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "4.1.11",
+    "@tailwindcss/vite": "4.3.5",
     "tailwindcss": "4.1.11",
     "typescript": "5.8.2",
     "vite": "7.3.7",
