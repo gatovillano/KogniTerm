@@ -16,12 +16,18 @@ SUPPORTED_CHAT_AGENTS = (
     "bash_agent",
     "code_agent",
     "researcher_agent",
+    "antigravity",
+    "opencode",
 )
 
 _AGENT_ALIASES = {
     "super": "super_agent",
     "superagent": "super_agent",
     "orchestrator": "super_agent",
+    "builtin": "super_agent",
+    "native": "super_agent",
+    "nativo": "super_agent",
+    "litellm": "super_agent",
     "bash": "bash_agent",
     "bashagent": "bash_agent",
     "terminal": "bash_agent",
@@ -36,6 +42,12 @@ _AGENT_ALIASES = {
     "research": "researcher_agent",
     "deepresearcher": "researcher_agent",
     "deep_researcher": "researcher_agent",
+    "agy": "antigravity",
+    "antigravity_cli": "antigravity",
+    "antigravity-cli": "antigravity",
+    "oc": "opencode",
+    "opencode_cli": "opencode",
+    "opencode-cli": "opencode",
     "build": "super_agent",
     "plan": "super_agent",
     "default": "super_agent",
@@ -76,6 +88,18 @@ _AGENT_DESCRIPTORS = (
         name="DeepResearcher",
         description="Investigación profunda de código y web con informe técnico y fuentes.",
         engine="DeepResearcherRunner",
+    ),
+    AgentDescriptor(
+        id="antigravity",
+        name="Antigravity CLI",
+        description="Motor de IA externo respaldado por Antigravity CLI (`agy`) en modo stream-json persistente con MCP.",
+        engine="CLIAgentChatRunner",
+    ),
+    AgentDescriptor(
+        id="opencode",
+        name="OpenCode CLI",
+        description="Motor de IA externo respaldado por OpenCode CLI (`opencode`) con servidor persistente y MCP.",
+        engine="CLIAgentChatRunner",
     ),
 )
 
@@ -148,6 +172,24 @@ def create_agent_runner(
         from .researcher_agent import create_researcher_agent
 
         return create_researcher_agent(
+            llm_service,
+            terminal_ui,
+            interrupt_queue,
+            command_approval_handler,
+        )
+    if normalized == "antigravity":
+        from .cli_agent import create_antigravity_agent
+
+        return create_antigravity_agent(
+            llm_service,
+            terminal_ui,
+            interrupt_queue,
+            command_approval_handler,
+        )
+    if normalized == "opencode":
+        from .cli_agent import create_opencode_agent
+
+        return create_opencode_agent(
             llm_service,
             terminal_ui,
             interrupt_queue,

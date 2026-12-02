@@ -34,6 +34,9 @@ class TUICommandProcessor:
         elif cmd == "theme" or cmd == "tema":
             await self._handle_theme()
             return True
+        elif cmd in ("engine", "motor"):
+            await self._handle_engine(cmd_parts[1:] if len(cmd_parts) > 1 else [])
+            return True
         elif cmd == "mcp":
             await self._handle_mcp(cmd_parts[1:] if len(cmd_parts) > 1 else [])
             return True
@@ -668,10 +671,126 @@ class TUICommandProcessor:
         if not inserted:
             self.terminal_ui.print_message(f"🎤 {text}", style="green")
 
+    async def _handle_engine(self, args: list):
+        """Gestiona el motor de IA activo (builtin, antigravity, opencode) desde la TUI."""
+        from kogniterm.terminal.config_manager import ConfigManager
+        from kogniterm.core.agents.cli_agent import detect_cli_engines, list_cli_models
+
+        cm = ConfigManager()
+        detected = detect_cli_engines()
+        cur_engine = cm.get_agent_engine()
+
+        def _get_aim():
+            if hasattr(self.app, "get_active_session"):
+                try:
+                    sess = self.app.get_active_session()
+                    if sess is not None and getattr(sess, "interaction_manager", None) is not None:
+                        return sess.interaction_manager
+                except Exception:
+                    pass
+            return getattr(self.app, "agent_interaction_manager", None)
+
+        if not args or args[0].lower() in ("status", "info", "list"):
+            lines = [
+                f"[bold cyan]Motor activo:[/bold cyan] {cur_engine}",
+                "",
+                "Motores disponibles:",
+                "  • builtin (SuperAgent nativo) — disponible",
+            ]
+            for eng_id, info in detected.items():
+                st = f"instalado ({info['binary']})" if info["installed"] else "no instalado"
+                m = cm.get_cli_model(eng_id) or "(predeterminado)"
+                lines.append(f"  • {eng_id} ({info['name']}) — {st} | modelo: {m}")
+            lines.extend([
+                "",
+                "Uso:",
+                "  /engine builtin",
+                "  /engine antigravity [modelo]",
+                "  /engine opencode [modelo]",
+                "  /engine model <modelo|default>",
+                "  /engine models [antigravity|opencode]",
+            ])
+            await self.terminal_ui.ask_message_async(title="Motor de IA", text="\n".join(lines))
+            return
+
+        sub = args[0].lower()
+        if sub == "models":
+            target_eng = args[1].lower() if len(args) > 1 else cur_engine
+            if target_eng not in ("antigravity", "opencode"):
+                self.terminal_ui.print_message(
+                    "Uso: /engine models antigravity | /engine models opencode", style="yellow"
+                )
+                return
+            self.terminal_ui.print_message(f"⏳ Consultando modelos de {target_eng}...", style="dim")
+            models = await list_cli_models(target_eng)
+            if not models:
+                self.terminal_ui.print_message(
+                    f"⚠️ No se encontraron modelos para {target_eng}.", style="yellow"
+                )
+                return
+            active_m = cm.get_cli_model(target_eng)
+            lines = [f"[bold cyan]Modelos de {target_eng}:[/bold cyan]"]
+            for m in models:
+                mark = " ✅" if m["id"] == active_m else ""
+                lines.append(f"  • {m['id']} — {m.get('name', '')}{mark}")
+            await self.terminal_ui.ask_message_async(
+                title=f"Modelos {target_eng}", text="\n".join(lines)
+            )
+            return
+
+        if sub == "model":
+            if cur_engine not in ("antigravity", "opencode"):
+                self.terminal_ui.print_message(
+                    "El motor activo es builtin. Cambia primero con /engine antigravity|opencode.",
+                    style="yellow",
+                )
+                return
+            if len(args) < 2:
+                self.terminal_ui.print_message(
+                    f"Modelo de {cur_engine}: {cm.get_cli_model(cur_engine) or '(predeterminado)'}",
+                    style="cyan",
+                )
+                return
+            new_m = cm.set_cli_model(cur_engine, args[1])
+            aim = _get_aim()
+            if aim is not None and hasattr(aim, "set_cli_model"):
+                aim.set_cli_model(cur_engine, new_m)
+            self.terminal_ui.print_message(
+                f"✅ Modelo de {cur_engine} actualizado a {new_m or '(predeterminado)'}.",
+                style="green",
+            )
+            return
+
+        try:
+            normalized_eng = cm.set_agent_engine(sub)
+        except ValueError as exc:
+            self.terminal_ui.print_message(f"❌ {exc}", style="red")
+            return
+
+        new_m = ""
+        if normalized_eng in ("antigravity", "opencode"):
+            if len(args) > 1:
+                new_m = cm.set_cli_model(normalized_eng, args[1])
+            else:
+                new_m = cm.get_cli_model(normalized_eng)
+
+        aim = _get_aim()
+        if aim is not None and hasattr(aim, "set_active_agent"):
+            target_agent = "super_agent" if normalized_eng == "builtin" else normalized_eng
+            aim.set_active_agent(target_agent)
+            if normalized_eng in ("antigravity", "opencode") and hasattr(aim, "set_cli_model"):
+                aim.set_cli_model(normalized_eng, new_m)
+
+        extra = f" | modelo: {new_m or '(predeterminado)'}" if normalized_eng in ("antigravity", "opencode") else ""
+        self.terminal_ui.print_message(
+            f"✅ Motor de IA cambiado a {normalized_eng}{extra}.", style="green"
+        )
+
     async def _handle_help(self):
         """Muestra menú de ayuda con comandos disponibles."""
         help_text = (
             "[bold cyan]Comandos de Configuración:[/bold cyan]\n"
+            "  /engine   : Cambiar motor de IA (builtin, antigravity, opencode)\n"
             "  /models   : Cambiar modelo del agente central\n"
             "  /provider : Cambiar proveedor de LLM\n"
             "  /keys     : Configurar API Keys en el servidor\n"

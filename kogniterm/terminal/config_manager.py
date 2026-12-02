@@ -204,3 +204,63 @@ class ConfigManager:
                 self.set_project_config(key, mcp_servers)
 
         return found
+
+    # ── Motor de IA (builtin / antigravity / opencode) ────────────────────────
+
+    VALID_AGENT_ENGINES = ("builtin", "antigravity", "opencode")
+
+    def get_agent_engine(self) -> str:
+        """Devuelve el motor de agente activo ('builtin', 'antigravity' u 'opencode')."""
+        env_eng = os.environ.get("KOGNITERM_AGENT_ENGINE", "").strip().lower()
+        if env_eng in self.VALID_AGENT_ENGINES:
+            return env_eng
+        val = str(self.get_config("agent_engine") or "builtin").strip().lower()
+        if val in self.VALID_AGENT_ENGINES:
+            return val
+        return "builtin"
+
+    def set_agent_engine(self, engine: str, scope: str = "global") -> str:
+        """Persiste el motor de agente activo ('builtin', 'antigravity' u 'opencode')."""
+        eng = (engine or "builtin").strip().lower()
+        if eng in ("super_agent", "super", "litellm", "default", "nativo", "native"):
+            eng = "builtin"
+        elif eng in ("agy", "antigravity_cli"):
+            eng = "antigravity"
+        elif eng in ("oc", "opencode_cli"):
+            eng = "opencode"
+        if eng not in self.VALID_AGENT_ENGINES:
+            raise ValueError(
+                f"Motor de agente inválido: {engine!r}. "
+                f"Opciones válidas: {', '.join(self.VALID_AGENT_ENGINES)}"
+            )
+        if scope == "project":
+            self.set_project_config("agent_engine", eng)
+        else:
+            self.set_global_config("agent_engine", eng)
+        return eng
+
+    def get_cli_model(self, engine: str) -> str:
+        """Devuelve el modelo configurado para un motor CLI ('antigravity' u 'opencode'), o '' para default."""
+        eng = (engine or "").strip().lower()
+        merged = self.get_config()
+        cli_models = merged.get("cli_models")
+        if isinstance(cli_models, dict):
+            return str(cli_models.get(eng) or "").strip()
+        return ""
+
+    def set_cli_model(self, engine: str, model: str, scope: str = "global") -> str:
+        """Guarda el modelo para un motor CLI ('antigravity' u 'opencode'). Vacío o 'default' usa el predeterminado."""
+        eng = (engine or "").strip().lower()
+        if eng not in ("antigravity", "opencode"):
+            raise ValueError(f"Motor CLI inválido: {engine!r}")
+        cleaned = (model or "").strip()
+        if cleaned.lower() == "default":
+            cleaned = ""
+        current_cfg = self.load_project_config() if scope == "project" else self.load_global_config()
+        cli_models = dict(current_cfg.get("cli_models") or {})
+        cli_models[eng] = cleaned
+        if scope == "project":
+            self.set_project_config("cli_models", cli_models)
+        else:
+            self.set_global_config("cli_models", cli_models)
+        return cleaned

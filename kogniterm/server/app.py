@@ -89,6 +89,12 @@ class LLMConfigRequest(BaseModel):
     provider: Optional[str] = Field(default=None, description="Proveedor del modelo")
 
 
+class EngineSelectRequest(BaseModel):
+    engine: str = Field(description="Motor de IA: builtin, antigravity u opencode")
+    model: Optional[str] = Field(default=None, description="Modelo opcional del motor CLI")
+    scope: str = Field(default="global", description="Ámbito de configuración: global o project")
+
+
 class SessionCreateRequest(BaseModel):
     session_id: Optional[str] = Field(
         default=None,
@@ -969,6 +975,81 @@ def create_app() -> FastAPI:
         from kogniterm.core.agents.agent_catalog import DEFAULT_CHAT_AGENT, describe_agents
 
         return {"agents": describe_agents(), "default": DEFAULT_CHAT_AGENT}
+
+    @application.get("/api/engines", tags=["Agentes"])
+    async def get_agent_engines(include_models: bool = Query(False)):
+        """Devuelve el motor de IA activo y el estado de los motores CLI (Antigravity, OpenCode)."""
+        from kogniterm.terminal.config_manager import ConfigManager
+        from kogniterm.core.agents.cli_agent import detect_cli_engines, list_cli_models
+
+        cm = ConfigManager()
+        detected = detect_cli_engines()
+        engines: Dict[str, Any] = {
+            "builtin": {
+                "id": "builtin",
+                "name": "KogniTerm Nativo (SuperAgent)",
+                "installed": True,
+                "binary": "",
+                "active_model": cm.get_config("default_model") or "",
+            },
+            "opencode": {
+                **detected["opencode"],
+                "active_model": cm.get_cli_model("opencode"),
+            },
+            "antigravity": {
+                **detected["antigravity"],
+                "active_model": cm.get_cli_model("antigravity"),
+            },
+        }
+        if include_models:
+            for eng in ("opencode", "antigravity"):
+                if engines[eng]["installed"]:
+                    engines[eng]["models"] = await list_cli_models(eng)
+                else:
+                    engines[eng]["models"] = []
+        return {
+            "active_engine": cm.get_agent_engine(),
+            "engines": engines,
+        }
+
+    @application.post("/api/engines/select", tags=["Agentes"])
+    async def select_agent_engine(req: EngineSelectRequest = Body(...)):
+        """Cambia el motor de IA activo (builtin, antigravity u opencode) y opcionalmente su modelo CLI."""
+        from kogniterm.terminal.config_manager import ConfigManager
+
+        cm = ConfigManager()
+        scope = "project" if (req.scope or "").lower() == "project" else "global"
+        try:
+            eng = cm.set_agent_engine(req.engine, scope=scope)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        active_cli_model = ""
+        if eng in ("antigravity", "opencode"):
+            if req.model is not None:
+                active_cli_model = cm.set_cli_model(eng, req.model, scope=scope)
+            else:
+                active_cli_model = cm.get_cli_model(eng)
+
+        target_agent = "super_agent" if eng == "builtin" else eng
+        if pool is not None:
+            for session in list(pool._sessions.values()):
+                if hasattr(session, "manager") and session.manager:
+                    try:
+                        if hasattr(session.manager, "set_active_agent"):
+                            session.manager.set_active_agent(target_agent)
+                        if eng in ("antigravity", "opencode") and hasattr(
+                            session.manager, "set_cli_model"
+                        ):
+                            session.manager.set_cli_model(eng, active_cli_model)
+                    except Exception:
+                        pass
+
+        return {
+            "status": "ok",
+            "active_engine": eng,
+            "model": active_cli_model if eng in ("antigravity", "opencode") else (cm.get_config("default_model") or ""),
+        }
 
     # ── Gestión de Configuración (Adicionales) ──────────────────────────────
 

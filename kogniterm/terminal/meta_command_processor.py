@@ -108,6 +108,15 @@ class MetaCommandProcessor:
                 self.terminal_ui.print_welcome_banner()
             if hasattr(self.kogniterm_app, "session_manager") and self.kogniterm_app.session_manager:
                 self.kogniterm_app.session_manager.current_session_name = None
+
+            # Si el motor activo es un CLI externo (antigravity/opencode), reiniciar también su sesión
+            aim = getattr(self.kogniterm_app, "agent_interaction_manager", None) if self.kogniterm_app else None
+            active_runner = getattr(aim, "active_agent_app", None) if aim else None
+            if active_runner is not None and hasattr(active_runner, "reset_session"):
+                try:
+                    active_runner.reset_session()
+                except Exception:
+                    pass
             
             # Notificar al servidor en modo híbrido/servidor
             is_server_mode = self.kogniterm_app and getattr(self.kogniterm_app, "_server_mode", False)
@@ -1716,6 +1725,12 @@ Example: /autosave restore autosave_20250515_141530
             await self._process_insights_command(user_input)
             return True
 
+        # /engine | /motor → gestionar motor de IA (builtin, antigravity, opencode)
+        stripped_lower = user_input.lower().strip()
+        if stripped_lower == '/engine' or stripped_lower.startswith('/engine ') or stripped_lower == '/motor' or stripped_lower.startswith('/motor '):
+            await self._handle_engine_command(user_input)
+            return True
+
         # ─────────────────────── SKILL & MCP COMMANDS ───────────────────────
         # /mcp → gestionar servidores MCP
         if user_input.lower().strip().startswith('/mcp'):
@@ -1798,6 +1813,119 @@ Example: /autosave restore autosave_20250515_141530
                             )
                         )
                         return True
+
+    async def _handle_engine_command(self, user_input: str):
+        """Maneja `/engine` (o `/motor`) para cambiar entre motor nativo, Antigravity CLI y OpenCode CLI."""
+        from kogniterm.terminal.config_manager import ConfigManager
+        from kogniterm.core.agents.cli_agent import detect_cli_engines, list_cli_models
+
+        cm = ConfigManager()
+        parts = user_input.strip().split()
+        args = parts[1:]
+
+        aim = getattr(self.kogniterm_app, "agent_interaction_manager", None) if self.kogniterm_app else None
+        detected = detect_cli_engines()
+        cur_engine = cm.get_agent_engine()
+
+        if not args or args[0].lower() in ("status", "info", "list"):
+            lines = [
+                f"**Motor activo:** `{cur_engine}`",
+                "",
+                "Motores disponibles:",
+                f"  - `builtin` (SuperAgent nativo de KogniTerm) — disponible",
+            ]
+            for eng_id, info in detected.items():
+                status = f"instalado (`{info['binary']}`)" if info["installed"] else "no instalado"
+                m = cm.get_cli_model(eng_id) or "(predeterminado)"
+                lines.append(f"  - `{eng_id}` ({info['name']}) — {status} | modelo: `{m}`")
+            lines.extend([
+                "",
+                "Uso:",
+                "  `/engine builtin` — volver al motor nativo (SuperAgent)",
+                "  `/engine antigravity [modelo]` — usar Antigravity CLI (`agy`)",
+                "  `/engine opencode [modelo]` — usar OpenCode CLI (`opencode`)",
+                "  `/engine model <modelo|default>` — configurar modelo del motor CLI activo",
+                "  `/engine models [antigravity|opencode]` — listar modelos disponibles del CLI",
+            ])
+            self.terminal_ui.print_message("\n".join(lines), style="cyan")
+            return
+
+        sub = args[0].lower()
+        if sub == "models":
+            target_eng = args[1].lower() if len(args) > 1 else cur_engine
+            if target_eng not in ("antigravity", "opencode"):
+                self.terminal_ui.print_message(
+                    "Indica un motor CLI válido: `/engine models antigravity` o `/engine models opencode`.",
+                    style="yellow",
+                )
+                return
+            self.terminal_ui.print_message(f"⏳ Consultando modelos de `{target_eng}`...", style="dim")
+            models = await list_cli_models(target_eng)
+            if not models:
+                self.terminal_ui.print_message(
+                    f"⚠️ No se encontraron modelos para `{target_eng}` (¿está instalado y autenticado?).",
+                    style="yellow",
+                )
+                return
+            active_m = cm.get_cli_model(target_eng)
+            lines = [f"**Modelos disponibles en `{target_eng}`:**"]
+            for m in models:
+                mark = " ✅" if m["id"] == active_m else ""
+                lines.append(f"  - `{m['id']}` — {m.get('name', '')}{mark}")
+            self.terminal_ui.print_message("\n".join(lines), style="cyan")
+            return
+
+        if sub == "model":
+            if cur_engine not in ("antigravity", "opencode"):
+                self.terminal_ui.print_message(
+                    "El motor activo es `builtin`. Usa `/models` para el motor nativo o cambia primero con `/engine antigravity|opencode`.",
+                    style="yellow",
+                )
+                return
+            if len(args) < 2:
+                m = cm.get_cli_model(cur_engine) or "(predeterminado)"
+                self.terminal_ui.print_message(
+                    f"Modelo CLI activo para `{cur_engine}`: `{m}`", style="cyan"
+                )
+                return
+            new_m = cm.set_cli_model(cur_engine, args[1])
+            if aim is not None and hasattr(aim, "set_cli_model"):
+                aim.set_cli_model(cur_engine, new_m)
+            self.terminal_ui.print_message(
+                f"✅ Modelo de `{cur_engine}` actualizado a `{new_m or '(predeterminado)'}`.",
+                style="green",
+            )
+            return
+
+        # Cambiar motor activo
+        try:
+            normalized_eng = cm.set_agent_engine(sub)
+        except ValueError as exc:
+            self.terminal_ui.print_message(f"❌ {exc}", style="red")
+            return
+
+        if normalized_eng in ("antigravity", "opencode") and not detected.get(normalized_eng, {}).get("installed"):
+            self.terminal_ui.print_message(
+                f"⚠️ `{normalized_eng}` no está instalado en el PATH actual. Instálalo antes de enviar mensajes.",
+                style="yellow",
+            )
+
+        if normalized_eng in ("antigravity", "opencode") and len(args) > 1:
+            new_m = cm.set_cli_model(normalized_eng, args[1])
+        else:
+            new_m = cm.get_cli_model(normalized_eng) if normalized_eng in ("antigravity", "opencode") else ""
+
+        if aim is not None and hasattr(aim, "set_active_agent"):
+            target_agent = "super_agent" if normalized_eng == "builtin" else normalized_eng
+            aim.set_active_agent(target_agent)
+            if normalized_eng in ("antigravity", "opencode") and hasattr(aim, "set_cli_model"):
+                aim.set_cli_model(normalized_eng, new_m)
+
+        extra = f" | modelo: `{new_m or '(predeterminado)'}`" if normalized_eng in ("antigravity", "opencode") else ""
+        self.terminal_ui.print_message(
+            f"✅ Motor de IA cambiado a `{normalized_eng}`{extra}.",
+            style="green",
+        )
 
     async def _handle_mcp_command(self, user_input: str):
         """Maneja el comando /mcp para listar, alternar o recargar servidores MCP en la terminal."""

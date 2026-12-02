@@ -51,7 +51,52 @@ class AgentInteractionManager(BaseAgentInteractionManager):
         self.active_agent_name = DEFAULT_CHAT_AGENT
         
         main_agent = os.environ.get("KOGNITERM_MAIN_AGENT", "super_agent").lower().strip()
-        if main_agent == "super_agent":
+        configured_engine = "builtin"
+        try:
+            from kogniterm.terminal.config_manager import ConfigManager
+
+            configured_engine = ConfigManager().get_agent_engine()
+        except Exception:
+            configured_engine = "builtin"
+
+        if configured_engine in ("antigravity", "opencode"):
+            from kogniterm.core.agents.cli_agent import find_cli_binary
+
+            if find_cli_binary(configured_engine):
+                runner = create_agent_runner(
+                    configured_engine,
+                    llm_service=self.llm_service,
+                    terminal_ui=self.terminal_ui,
+                    interrupt_queue=self.interrupt_queue,
+                    command_approval_handler=self.command_approval_handler,
+                )
+                self.agent_runners[configured_engine] = runner
+                self.active_agent_app = runner
+                self.active_agent_name = configured_engine
+                logger.info(
+                    "AgentInteractionManager: Usando motor CLI externo '%s' como agente principal.",
+                    configured_engine,
+                )
+            else:
+                logger.warning(
+                    "AgentInteractionManager: Motor CLI '%s' configurado pero no instalado; usando SuperAgent.",
+                    configured_engine,
+                )
+                self.active_agent_app = self.super_agent_app
+                self.active_agent_name = "super_agent"
+        elif main_agent in ("antigravity", "opencode"):
+            runner = create_agent_runner(
+                main_agent,
+                llm_service=self.llm_service,
+                terminal_ui=self.terminal_ui,
+                interrupt_queue=self.interrupt_queue,
+                command_approval_handler=self.command_approval_handler,
+            )
+            self.agent_runners[main_agent] = runner
+            self.active_agent_app = runner
+            self.active_agent_name = main_agent
+            logger.info("AgentInteractionManager: Usando motor CLI '%s' como agente principal.", main_agent)
+        elif main_agent == "super_agent":
             self.active_agent_app = self.super_agent_app
             self.active_agent_name = "super_agent"
             logger.info("AgentInteractionManager: Usando SuperAgent como agente principal.")
@@ -118,7 +163,7 @@ class AgentInteractionManager(BaseAgentInteractionManager):
             self.agent_runners[normalized] = runner
 
         model_name = getattr(self.llm_service, "model_name", None)
-        if model_name and hasattr(runner, "set_model"):
+        if normalized not in ("antigravity", "opencode") and model_name and hasattr(runner, "set_model"):
             try:
                 runner.set_model(model_name)
             except Exception:
@@ -141,12 +186,22 @@ class AgentInteractionManager(BaseAgentInteractionManager):
             self.active_agent_app,
             *self.agent_runners.values(),
         ]
+        from kogniterm.core.agents.cli_agent import CLIAgentChatRunner
+
         for runner in runners:
             if runner is None or id(runner) in seen_runner_ids:
                 continue
             seen_runner_ids.add(id(runner))
+            if isinstance(runner, CLIAgentChatRunner):
+                continue
             if hasattr(runner, "set_model"):
                 runner.set_model(model)
+
+    def set_cli_model(self, engine: str, model: str) -> None:
+        """Actualiza el modelo configurado en un runner CLI específico ('antigravity' u 'opencode')."""
+        runner = self.agent_runners.get(engine)
+        if runner is not None and hasattr(runner, "set_model"):
+            runner.set_model(model)
 
     def invoke_agent(self, user_input: Optional[str]) -> Dict[str, Any]:
         import os
