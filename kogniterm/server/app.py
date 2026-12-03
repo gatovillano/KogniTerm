@@ -1034,16 +1034,21 @@ def create_app() -> FastAPI:
         target_agent = "super_agent" if eng == "builtin" else eng
         if pool is not None:
             for session in list(pool._sessions.values()):
-                if hasattr(session, "manager") and session.manager:
-                    try:
-                        if hasattr(session.manager, "set_active_agent"):
-                            session.manager.set_active_agent(target_agent)
-                        if eng in ("antigravity", "opencode") and hasattr(
-                            session.manager, "set_cli_model"
-                        ):
-                            session.manager.set_cli_model(eng, active_cli_model)
-                    except Exception:
-                        pass
+                try:
+                    if hasattr(session, "apply_agent_selection") and not getattr(session, "is_running", False):
+                        session.apply_agent_selection(target_agent)
+                    elif hasattr(session, "manager") and session.manager and hasattr(session.manager, "set_active_agent"):
+                        session.manager.set_active_agent(target_agent)
+                        session.active_agent = target_agent
+                    if (
+                        eng in ("antigravity", "opencode")
+                        and hasattr(session, "manager")
+                        and session.manager
+                        and hasattr(session.manager, "set_cli_model")
+                    ):
+                        session.manager.set_cli_model(eng, active_cli_model)
+                except Exception:
+                    pass
 
         return {
             "status": "ok",

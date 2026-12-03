@@ -925,6 +925,12 @@ class TUICommandProcessor:
             )
         except Exception as exc:
             logger.debug("Servidor no disponible para set_agent_engine: %s", exc)
+            if getattr(self.app, "_server_mode", False):
+                self.terminal_ui.print_message(
+                    f"⚠️ No se pudo sincronizar el motor con kogniterm-server ({exc}). "
+                    "Reinicia el servicio con: systemctl --user restart kogniterm-server.service",
+                    style="yellow",
+                )
 
         self._apply_engine_to_app(normalized_eng, new_m)
 
