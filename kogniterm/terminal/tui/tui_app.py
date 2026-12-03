@@ -1425,6 +1425,7 @@ class KogniTermTUI(App):
         self._session_id: str = _DEFAULT_SESSION_ID
 
     BINDINGS = [
+        ("ctrl+e", "select_engine", "Motor de IA"),
         ("ctrl+t", "toggle_mouse", "Mouse Tracking"),
         ("shift+tab", "toggle_auto_approve", "Auto-aprobación"),
         ("ctrl+n", "new_session", "Nueva sesión"),
@@ -1536,12 +1537,48 @@ class KogniTermTUI(App):
             )
         return f"[{ColorPalette.TEXT_MUTED}]◫ {dir_name}[/{ColorPalette.TEXT_MUTED}]"
 
-    def _build_splash_model_text(self, model_name: Optional[str] = None) -> str:
+    def _build_splash_model_text(
+        self,
+        model_name: Optional[str] = None,
+        engine_name: Optional[str] = None,
+        cli_model: Optional[str] = None,
+    ) -> str:
         """Construye la barra de metadatos del card del splash."""
         from kogniterm.terminal.themes import ColorPalette
 
-        raw_name = model_name or getattr(self.llm_service, "model_name", "") or "sin modelo"
-        display_model = raw_name.split("/")[-1]
+        if engine_name is None:
+            try:
+                from kogniterm.terminal.config_manager import ConfigManager
+                cm = ConfigManager()
+                engine_name = cm.get_agent_engine()
+                if cli_model is None and engine_name in ("antigravity", "opencode"):
+                    cli_model = cm.get_cli_model(engine_name)
+            except Exception:
+                engine_name = "builtin"
+        eng = (engine_name or "builtin").strip().lower()
+
+        if eng == "antigravity":
+            cm_disp = (cli_model or "default").strip()
+            engine_badge = (
+                f"[{ColorPalette.PRIMARY} bold]🚀 Antigravity CLI[/{ColorPalette.PRIMARY} bold]"
+                f" [{ColorPalette.TEXT_DIM}]·[/{ColorPalette.TEXT_DIM}] "
+                f"[{ColorPalette.TEXT_PRIMARY}]{cm_disp}[/{ColorPalette.TEXT_PRIMARY}]"
+            )
+        elif eng == "opencode":
+            cm_disp = (cli_model or "default").strip().split("/")[-1]
+            engine_badge = (
+                f"[{ColorPalette.PRIMARY} bold]🧘 OpenCode CLI[/{ColorPalette.PRIMARY} bold]"
+                f" [{ColorPalette.TEXT_DIM}]·[/{ColorPalette.TEXT_DIM}] "
+                f"[{ColorPalette.TEXT_PRIMARY}]{cm_disp}[/{ColorPalette.TEXT_PRIMARY}]"
+            )
+        else:
+            raw_name = model_name or getattr(self.llm_service, "model_name", "") or "sin modelo"
+            display_model = raw_name.split("/")[-1]
+            engine_badge = (
+                f"[{ColorPalette.PRIMARY}]◆[/{ColorPalette.PRIMARY}] "
+                f"[{ColorPalette.TEXT_PRIMARY} bold]{display_model}[/{ColorPalette.TEXT_PRIMARY} bold]"
+            )
+
         server_active = getattr(self, "_server_mode", False)
         mode_badge = (
             f"[{ColorPalette.SUCCESS}]● Server[/]"
@@ -1554,11 +1591,7 @@ class KogniTermTUI(App):
             if auto_on
             else f"[{ColorPalette.TEXT_DIM}]⇥ Shift+Tab auto[/]"
         )
-        return (
-            f"[{ColorPalette.PRIMARY}]◆[/{ColorPalette.PRIMARY}] "
-            f"[{ColorPalette.TEXT_PRIMARY} bold]{display_model}[/{ColorPalette.TEXT_PRIMARY} bold]"
-            f"   {mode_badge}   {auto_badge}"
-        )
+        return f"{engine_badge}   {mode_badge}   {auto_badge}"
 
     def _build_splash_shortcuts_text(self) -> str:
         """Construye las pistas de comandos/atajos estilo OpenCode."""
@@ -1566,6 +1599,7 @@ class KogniTermTUI(App):
 
         p = ColorPalette
         items = [
+            ("/engine", "motor (^E)"),
             ("/models", "modelo"),
             ("/provider", "proveedor"),
             ("/mcp", "mcp"),
@@ -1687,6 +1721,27 @@ class KogniTermTUI(App):
             model_info.update(self._build_splash_model_text(model_name))
         except Exception:
             pass
+
+    def update_status_engine(self, engine_name: str, cli_model: Optional[str] = None):
+        """Actualiza el motor de IA activo en la barra inferior y el splash."""
+        if hasattr(self, "status_footer") and hasattr(self.status_footer, "update_engine"):
+            self.status_footer.update_engine(engine_name, cli_model)
+
+        try:
+            model_info = self.query_one("#splash_model_info", Static)
+            model_info.update(
+                self._build_splash_model_text(engine_name=engine_name, cli_model=cli_model)
+            )
+        except Exception:
+            pass
+
+    async def action_select_engine(self) -> None:
+        """Abre el selector interactivo de motor de IA (Ctrl+E)."""
+        cmd_proc = getattr(self, "command_processor", None)
+        if cmd_proc is None:
+            self.notify("Selector de motor no disponible en esta sesión.", severity="warning")
+            return
+        await cmd_proc._handle_engine([])
 
     def on_mount(self):
         import asyncio
@@ -2447,10 +2502,14 @@ class KogniTermTUI(App):
                         "%summarymodel",
                         "%voice",
                         "%dictate",
+                        "%engine",
+                        "%motor",
                     ]
                 else:
                     commands = [
                         "/help",
+                        "/engine",
+                        "/motor",
                         "/models",
                         "/provider",
                         "/mcp",
@@ -2622,10 +2681,14 @@ class KogniTermTUI(App):
                         "%summarymodel",
                         "%voice",
                         "%dictate",
+                        "%engine",
+                        "%motor",
                     ]
                 else:
                     commands = [
                         "/help",
+                        "/engine",
+                        "/motor",
                         "/models",
                         "/provider",
                         "/mcp",

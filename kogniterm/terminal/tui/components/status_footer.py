@@ -16,10 +16,21 @@ class StatusFooter(Static):
     """
     Muestra información del entorno de trabajo, repo, y modelo en la parte inferior.
     """
-    def __init__(self, model_name: str, **kwargs):
+    def __init__(self, model_name: str, engine_name: Optional[str] = None, cli_model: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
         self.model_name = model_name
         self._auto_approve_active = False  # Estado de auto-aceptación
+        if engine_name is None:
+            try:
+                from kogniterm.terminal.config_manager import ConfigManager
+                cm = ConfigManager()
+                engine_name = cm.get_agent_engine()
+                if cli_model is None and engine_name in ("antigravity", "opencode"):
+                    cli_model = cm.get_cli_model(engine_name)
+            except Exception:
+                engine_name = "builtin"
+        self.engine_name = (engine_name or "builtin").strip().lower()
+        self.cli_model = (cli_model or "").strip()
         
     def _get_current_dir(self):
         return os.path.basename(os.getcwd())
@@ -48,19 +59,29 @@ class StatusFooter(Static):
         from kogniterm.terminal.themes import ColorPalette
 
         dim = ColorPalette.TEXT_DIM
-        return f"[{dim}]^K tareas · ^N nueva · Esc parar[/{dim}]"
+        return f"[{dim}]^E motor · ^K tareas · ^N nueva · Esc parar[/{dim}]"
 
     def _build_right_text(self) -> str:
         from kogniterm.terminal.themes import ColorPalette
 
-        display_model = (self.model_name or "").split("/")[-1]
-        server_active = getattr(self.app, "_server_mode", False)
+        try:
+            server_active = bool(getattr(self.app, "_server_mode", False))
+        except Exception:
+            server_active = False
         mode_label = (
             f"[{ColorPalette.SUCCESS}]● Server[/]"
             if server_active
             else f"[{ColorPalette.WARNING}]● Local[/]"
         )
-        model_pill = f"[{ColorPalette.TEXT_PRIMARY}]◆ {display_model}[/]"
+        if self.engine_name == "antigravity":
+            cli_m = self.cli_model or "default"
+            model_pill = f"[{ColorPalette.PRIMARY} bold]🚀 agy[/][{ColorPalette.TEXT_DIM}]·[/][{ColorPalette.TEXT_PRIMARY}]{cli_m}[/]"
+        elif self.engine_name == "opencode":
+            cli_m = (self.cli_model or "default").split("/")[-1]
+            model_pill = f"[{ColorPalette.PRIMARY} bold]🧘 opencode[/][{ColorPalette.TEXT_DIM}]·[/][{ColorPalette.TEXT_PRIMARY}]{cli_m}[/]"
+        else:
+            display_model = (self.model_name or "").split("/")[-1]
+            model_pill = f"[{ColorPalette.TEXT_PRIMARY}]◆ {display_model}[/]"
         if self._auto_approve_active:
             indicator = f" [{ColorPalette.SUCCESS} bold]⚡ Auto ON[/]"
         else:
@@ -84,6 +105,16 @@ class StatusFooter(Static):
     def update_model(self, new_model: str):
         """Actualiza el nombre del modelo mostrado en el footer."""
         self.model_name = new_model
+        try:
+            self.query_one("#footer_right", Static).update(self._build_right_text())
+        except Exception:
+            pass
+
+    def update_engine(self, engine_name: str, cli_model: Optional[str] = None):
+        """Actualiza el motor de IA (builtin/antigravity/opencode) mostrado en el footer."""
+        self.engine_name = (engine_name or "builtin").strip().lower()
+        if cli_model is not None:
+            self.cli_model = cli_model.strip()
         try:
             self.query_one("#footer_right", Static).update(self._build_right_text())
         except Exception:

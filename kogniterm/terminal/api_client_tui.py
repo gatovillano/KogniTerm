@@ -107,3 +107,23 @@ async def get_audio_status():
         resp = await client.get(f"{API_BASE_URL}/api/audio/status")
         resp.raise_for_status()
         return resp.json()
+
+
+async def get_agent_engines(include_models: bool = False):
+    """Consulta los motores de IA disponibles (builtin, antigravity, opencode) en el servidor."""
+    params = {"include_models": "true"} if include_models else {}
+    async with httpx.AsyncClient(headers=_get_headers(), timeout=25) as client:
+        resp = await client.get(f"{API_BASE_URL}/api/engines", params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+
+async def set_agent_engine(engine: str, model: str = None, scope: str = "global"):
+    """Cambia el motor de IA activo en el servidor."""
+    payload = {"engine": engine, "scope": scope}
+    if model is not None:
+        payload["model"] = model
+    async with httpx.AsyncClient(headers=_get_headers(), timeout=15) as client:
+        resp = await client.post(f"{API_BASE_URL}/api/engines/select", json=payload)
+        resp.raise_for_status()
+        return resp.json()

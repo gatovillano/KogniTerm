@@ -308,3 +308,87 @@ elif cmd == "run":
             await runner.ashutdown()
 
     asyncio.run(_run())
+
+
+def test_tui_engine_modal_and_cli_models(tmp_path, monkeypatch):
+    """Verifica selector modal interactivo /engine y /models sensible al motor CLI en la TUI."""
+    from unittest.mock import AsyncMock
+    from kogniterm.terminal.tui.command_processor import TUICommandProcessor
+
+    monkeypatch.delenv("KOGNITERM_AGENT_ENGINE", raising=False)
+    monkeypatch.setattr(ConfigManager, "GLOBAL_CONFIG_DIR", tmp_path / "global")
+    monkeypatch.setattr(ConfigManager, "GLOBAL_CONFIG_FILE", tmp_path / "global" / "config.json")
+    monkeypatch.setattr(ConfigManager, "PROJECT_CONFIG_DIR", tmp_path / "project")
+    monkeypatch.setattr(ConfigManager, "PROJECT_CONFIG_FILE", tmp_path / "project" / "config.json")
+
+    monkeypatch.setattr(
+        "kogniterm.terminal.tui.command_processor.set_agent_engine",
+        AsyncMock(return_value={"status": "ok"}),
+    )
+    monkeypatch.setattr(
+        "kogniterm.terminal.tui.command_processor.get_agent_engines",
+        AsyncMock(side_effect=RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        "kogniterm.core.agents.cli_agent.list_cli_models",
+        AsyncMock(return_value=[{"id": "gemini-3-flash", "name": "Gemini 3 Flash"}]),
+    )
+
+    ui = MagicMock()
+    ui.ask_radiolist_async = AsyncMock(side_effect=["antigravity", "gemini-3-flash", "opencode"])
+    ui.print_message = MagicMock()
+
+    aim = MagicMock()
+    app = MagicMock()
+    app.tui_ui = ui
+    app.llm_service = MagicMock(model_name="gemini/gemini-2.5-flash")
+    app.agent_interaction_manager = aim
+    app.list_sessions.return_value = []
+    app.update_status_engine = MagicMock()
+
+    proc = TUICommandProcessor(app)
+
+    async def _flow():
+        # 1. /engine sin argumentos abre modal y cambia a antigravity
+        handled = await proc.process_command("/engine")
+        assert handled is True
+        assert ConfigManager().get_agent_engine() == "antigravity"
+        aim.set_active_agent.assert_called_with("antigravity")
+        app.update_status_engine.assert_called_with("antigravity", "")
+
+        # 2. /models con motor CLI activo abre modal de modelos del CLI
+        handled_models = await proc.process_command("/models")
+        assert handled_models is True
+        assert ConfigManager().get_cli_model("antigravity") == "gemini-3-flash"
+        aim.set_cli_model.assert_called_with("antigravity", "gemini-3-flash")
+        app.update_status_engine.assert_called_with("antigravity", "gemini-3-flash")
+
+        # 3. /motor (alias) abre modal y cambia a opencode
+        handled_alias = await proc.process_command("/motor")
+        assert handled_alias is True
+        assert ConfigManager().get_agent_engine() == "opencode"
+        aim.set_active_agent.assert_called_with("opencode")
+
+    asyncio.run(_flow())
+
+
+def test_status_footer_renders_active_engine():
+    """Verifica que StatusFooter muestre el indicador del motor activo (agy / opencode / builtin)."""
+    from kogniterm.terminal.tui.components.status_footer import StatusFooter
+
+    sf = StatusFooter(model_name="gemini/gemini-2.5-flash", engine_name="builtin")
+    # Simular que no hay app montada
+    sf._app = None
+    assert "gemini-2.5-flash" in sf._build_right_text()
+    assert "^E motor" in sf._build_middle_text()
+
+    sf.update_engine("antigravity", "gemini-3-flash")
+    right_agy = sf._build_right_text()
+    assert "agy" in right_agy
+    assert "gemini-3-flash" in right_agy
+
+    sf.update_engine("opencode", "opencode/big-pickle")
+    right_oc = sf._build_right_text()
+    assert "opencode" in right_oc
+    assert "big-pickle" in right_oc
+

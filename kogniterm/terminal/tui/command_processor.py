@@ -4,7 +4,13 @@ from kogniterm.core.gateway_models import (
     GATEWAY_DISPLAY_NAMES,
     get_gateway_models_with_fallback,
 )
-from kogniterm.terminal.api_client_tui import get_available_models, set_llm_config, get_llm_config
+from kogniterm.terminal.api_client_tui import (
+    get_agent_engines,
+    get_available_models,
+    get_llm_config,
+    set_agent_engine,
+    set_llm_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +60,19 @@ class TUICommandProcessor:
         return False
 
     async def _handle_models(self):
-        """Muestra modal para cambiar el modelo (soporta modo servidor y fallback a modo local)."""
+        """Muestra modal para cambiar el modelo (soporta motores CLI, modo servidor y modo local)."""
         try:
+            # Si el motor activo es un CLI externo (antigravity / opencode), mostrar sus modelos
+            try:
+                from kogniterm.terminal.config_manager import ConfigManager
+                cur_engine = ConfigManager().get_agent_engine()
+            except Exception:
+                cur_engine = "builtin"
+
+            if cur_engine in ("antigravity", "opencode"):
+                await self._handle_cli_models_modal(cur_engine)
+                return
+
             # 1. Obtener la configuración actual para saber el proveedor activo
             active_provider = "google"
             server_connected = False
@@ -671,6 +688,103 @@ class TUICommandProcessor:
         if not inserted:
             self.terminal_ui.print_message(f"🎤 {text}", style="green")
 
+    def _apply_engine_to_app(self, normalized_eng: str, cli_model: str = "") -> None:
+        """Aplica el cambio de motor a todas las sesiones locales y actualiza footer/splash."""
+        target_agent = "super_agent" if normalized_eng == "builtin" else normalized_eng
+        managers = []
+        if hasattr(self.app, "list_sessions"):
+            try:
+                for sess in self.app.list_sessions():
+                    im = getattr(sess, "interaction_manager", None)
+                    if im is not None:
+                        managers.append(im)
+            except Exception:
+                pass
+        root_im = getattr(self.app, "agent_interaction_manager", None)
+        if root_im is not None and root_im not in managers:
+            managers.append(root_im)
+
+        for aim in managers:
+            try:
+                if hasattr(aim, "set_active_agent"):
+                    aim.set_active_agent(target_agent)
+                if normalized_eng in ("antigravity", "opencode") and hasattr(aim, "set_cli_model"):
+                    aim.set_cli_model(normalized_eng, cli_model)
+            except Exception as exc:
+                logger.debug("No se pudo actualizar motor en session manager: %s", exc)
+
+        if hasattr(self.app, "update_status_engine"):
+            try:
+                self.app.update_status_engine(normalized_eng, cli_model)
+            except Exception:
+                pass
+        elif hasattr(self.app, "status_footer") and hasattr(self.app.status_footer, "update_engine"):
+            try:
+                self.app.status_footer.update_engine(normalized_eng, cli_model)
+            except Exception:
+                pass
+
+    async def _handle_cli_models_modal(self, engine: str):
+        """Abre un selector interactivo con los modelos disponibles para Antigravity u OpenCode."""
+        from kogniterm.terminal.config_manager import ConfigManager
+        from kogniterm.core.agents.cli_agent import list_cli_models
+
+        cm = ConfigManager()
+        active_m = cm.get_cli_model(engine)
+        self.terminal_ui.print_message(f"⏳ Consultando modelos de {engine}...", style="dim")
+
+        models = []
+        try:
+            srv_data = await get_agent_engines(include_models=True)
+            srv_models = (srv_data.get("engines") or {}).get(engine, {}).get("models") or []
+            if srv_models:
+                models = srv_models
+        except Exception:
+            pass
+        if not models:
+            models = await list_cli_models(engine)
+
+        options = [
+            (
+                "__default__",
+                f"(Predeterminado de {engine})" + ("  ● activo" if not active_m else ""),
+            )
+        ]
+        for m in models:
+            mid = m.get("id", "")
+            if not mid:
+                continue
+            label = m.get("name") or mid
+            mark = "  ● activo" if mid == active_m else ""
+            options.append((mid, f"{mid} — {label}{mark}" if label != mid else f"{mid}{mark}"))
+
+        if len(options) == 1:
+            self.terminal_ui.print_message(
+                f"⚠️ No se encontraron modelos listados para {engine} (usando predeterminado).",
+                style="yellow",
+            )
+
+        selected = await self.terminal_ui.ask_radiolist_async(
+            title=f"Seleccionar Modelo ({engine})",
+            text=f"Elige el modelo a usar con {engine} CLI:",
+            values=options,
+        )
+        if not selected:
+            return
+
+        chosen = "" if selected == "__default__" else selected
+        new_m = cm.set_cli_model(engine, chosen)
+        try:
+            await set_agent_engine(engine, model=new_m)
+        except Exception as exc:
+            logger.debug("Servidor no disponible para set_agent_engine: %s", exc)
+
+        self._apply_engine_to_app(engine, new_m)
+        self.terminal_ui.print_message(
+            f"✅ Modelo de {engine} actualizado a {new_m or '(predeterminado)'}.",
+            style="green",
+        )
+
     async def _handle_engine(self, args: list):
         """Gestiona el motor de IA activo (builtin, antigravity, opencode) desde la TUI."""
         from kogniterm.terminal.config_manager import ConfigManager
@@ -680,17 +794,55 @@ class TUICommandProcessor:
         detected = detect_cli_engines()
         cur_engine = cm.get_agent_engine()
 
-        def _get_aim():
-            if hasattr(self.app, "get_active_session"):
-                try:
-                    sess = self.app.get_active_session()
-                    if sess is not None and getattr(sess, "interaction_manager", None) is not None:
-                        return sess.interaction_manager
-                except Exception:
-                    pass
-            return getattr(self.app, "agent_interaction_manager", None)
+        # Sin argumentos: abrir selector interactivo (modal) para escoger el motor de IA
+        if not args:
+            agy_info = detected.get("antigravity", {})
+            oc_info = detected.get("opencode", {})
 
-        if not args or args[0].lower() in ("status", "info", "list"):
+            agy_status = (
+                f"instalado · modelo: {cm.get_cli_model('antigravity') or 'default'}"
+                if agy_info.get("installed")
+                else "no instalado"
+            )
+            oc_status = (
+                f"instalado · modelo: {cm.get_cli_model('opencode') or 'default'}"
+                if oc_info.get("installed")
+                else "no instalado"
+            )
+            native_model = (
+                getattr(getattr(self.app, "llm_service", None), "model_name", "")
+                or cm.get_config("default_model")
+                or "default"
+            )
+
+            options = [
+                (
+                    "builtin",
+                    f"⚡ KogniTerm Nativo (SuperAgent · {native_model.split('/')[-1]})"
+                    + ("  ● activo" if cur_engine == "builtin" else ""),
+                ),
+                (
+                    "antigravity",
+                    f"🚀 Antigravity CLI (agy) — {agy_status}"
+                    + ("  ● activo" if cur_engine == "antigravity" else ""),
+                ),
+                (
+                    "opencode",
+                    f"🧘 OpenCode CLI (opencode) — {oc_status}"
+                    + ("  ● activo" if cur_engine == "opencode" else ""),
+                ),
+            ]
+
+            selected = await self.terminal_ui.ask_radiolist_async(
+                title="Seleccionar Motor de IA",
+                text="Elige el motor de IA que procesará tus conversaciones (Ctrl+E):",
+                values=options,
+            )
+            if not selected:
+                return
+            args = [selected]
+
+        if args[0].lower() in ("status", "info", "list"):
             lines = [
                 f"[bold cyan]Motor activo:[/bold cyan] {cur_engine}",
                 "",
@@ -704,9 +856,10 @@ class TUICommandProcessor:
             lines.extend([
                 "",
                 "Uso:",
-                "  /engine builtin",
-                "  /engine antigravity [modelo]",
-                "  /engine opencode [modelo]",
+                "  /engine                       — abrir selector interactivo (Ctrl+E)",
+                "  /engine builtin               — motor nativo (SuperAgent)",
+                "  /engine antigravity [modelo]  — usar Antigravity CLI (agy)",
+                "  /engine opencode [modelo]     — usar OpenCode CLI (opencode)",
                 "  /engine model <modelo|default>",
                 "  /engine models [antigravity|opencode]",
             ])
@@ -721,21 +874,7 @@ class TUICommandProcessor:
                     "Uso: /engine models antigravity | /engine models opencode", style="yellow"
                 )
                 return
-            self.terminal_ui.print_message(f"⏳ Consultando modelos de {target_eng}...", style="dim")
-            models = await list_cli_models(target_eng)
-            if not models:
-                self.terminal_ui.print_message(
-                    f"⚠️ No se encontraron modelos para {target_eng}.", style="yellow"
-                )
-                return
-            active_m = cm.get_cli_model(target_eng)
-            lines = [f"[bold cyan]Modelos de {target_eng}:[/bold cyan]"]
-            for m in models:
-                mark = " ✅" if m["id"] == active_m else ""
-                lines.append(f"  • {m['id']} — {m.get('name', '')}{mark}")
-            await self.terminal_ui.ask_message_async(
-                title=f"Modelos {target_eng}", text="\n".join(lines)
-            )
+            await self._handle_cli_models_modal(target_eng)
             return
 
         if sub == "model":
@@ -746,15 +885,14 @@ class TUICommandProcessor:
                 )
                 return
             if len(args) < 2:
-                self.terminal_ui.print_message(
-                    f"Modelo de {cur_engine}: {cm.get_cli_model(cur_engine) or '(predeterminado)'}",
-                    style="cyan",
-                )
+                await self._handle_cli_models_modal(cur_engine)
                 return
             new_m = cm.set_cli_model(cur_engine, args[1])
-            aim = _get_aim()
-            if aim is not None and hasattr(aim, "set_cli_model"):
-                aim.set_cli_model(cur_engine, new_m)
+            try:
+                await set_agent_engine(cur_engine, model=new_m)
+            except Exception as exc:
+                logger.debug("Servidor no disponible para set_agent_engine: %s", exc)
+            self._apply_engine_to_app(cur_engine, new_m)
             self.terminal_ui.print_message(
                 f"✅ Modelo de {cur_engine} actualizado a {new_m or '(predeterminado)'}.",
                 style="green",
@@ -767,6 +905,12 @@ class TUICommandProcessor:
             self.terminal_ui.print_message(f"❌ {exc}", style="red")
             return
 
+        if normalized_eng in ("antigravity", "opencode") and not detected.get(normalized_eng, {}).get("installed"):
+            self.terminal_ui.print_message(
+                f"⚠️ `{normalized_eng}` no está instalado en el PATH actual. Instálalo antes de enviar mensajes.",
+                style="yellow",
+            )
+
         new_m = ""
         if normalized_eng in ("antigravity", "opencode"):
             if len(args) > 1:
@@ -774,14 +918,21 @@ class TUICommandProcessor:
             else:
                 new_m = cm.get_cli_model(normalized_eng)
 
-        aim = _get_aim()
-        if aim is not None and hasattr(aim, "set_active_agent"):
-            target_agent = "super_agent" if normalized_eng == "builtin" else normalized_eng
-            aim.set_active_agent(target_agent)
-            if normalized_eng in ("antigravity", "opencode") and hasattr(aim, "set_cli_model"):
-                aim.set_cli_model(normalized_eng, new_m)
+        try:
+            await set_agent_engine(
+                normalized_eng,
+                model=new_m if normalized_eng in ("antigravity", "opencode") else None,
+            )
+        except Exception as exc:
+            logger.debug("Servidor no disponible para set_agent_engine: %s", exc)
 
-        extra = f" | modelo: {new_m or '(predeterminado)'}" if normalized_eng in ("antigravity", "opencode") else ""
+        self._apply_engine_to_app(normalized_eng, new_m)
+
+        extra = (
+            f" | modelo: {new_m or '(predeterminado)'} (usa /models para cambiarlo)"
+            if normalized_eng in ("antigravity", "opencode")
+            else ""
+        )
         self.terminal_ui.print_message(
             f"✅ Motor de IA cambiado a {normalized_eng}{extra}.", style="green"
         )
