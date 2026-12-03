@@ -1,5 +1,15 @@
 import { For, Show, createSignal } from "solid-js";
-import { api, apiRoot, token, setToken, setApiUrl, PROVIDERS, KEY_PROVIDERS, type LLMConfig } from "../lib/api";
+import {
+  api,
+  apiRoot,
+  token,
+  setToken,
+  setApiUrl,
+  PROVIDERS,
+  KEY_PROVIDERS,
+  type AgentEnginesResponse,
+  type LLMConfig,
+} from "../lib/api";
 import { MCPPanel } from "./MCPPanel";
 import {
   IconCheck,
@@ -198,10 +208,11 @@ export function ModelModal(props: { current: LLMConfig | null; onClose: () => vo
   );
 }
 
-export type SettingsTab = "provider" | "models" | "keys" | "connection" | "mcp";
+export type SettingsTab = "engine" | "provider" | "models" | "keys" | "connection" | "mcp";
 
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; desc: string }> = [
-  { id: "provider", label: "Proveedor", desc: "Motor LLM principal" },
+  { id: "engine", label: "Motor de IA", desc: "Nativo (SuperAgent), Antigravity CLI u OpenCode CLI" },
+  { id: "provider", label: "Proveedor", desc: "Motor LLM principal (modo nativo)" },
   { id: "models", label: "Modelos", desc: "Selección del modelo activo" },
   { id: "keys", label: "API Keys", desc: "Credenciales por proveedor" },
   { id: "connection", label: "Conexión", desc: "Backend nativo y token" },
@@ -232,6 +243,56 @@ export function UnifiedSettingsModal(props: {
   const [connUrl, setConnUrl] = createSignal(apiRoot());
   const [connToken, setConnToken] = createSignal(token() ?? "");
   const [busyConn, setBusyConn] = createSignal(false);
+
+  const [enginesData, setEnginesData] = createSignal<AgentEnginesResponse | null>(null);
+  const [loadingEngines, setLoadingEngines] = createSignal(false);
+  const [enginesErr, setEnginesErr] = createSignal("");
+  const [busyEngine, setBusyEngine] = createSignal<string | null>(null);
+  const [cliModelInput, setCliModelInput] = createSignal("");
+
+  async function loadEngines(includeModels = true) {
+    setLoadingEngines(true);
+    setEnginesErr("");
+    try {
+      const data = await api.getEngines(includeModels);
+      setEnginesData(data);
+      const activeEng = data.active_engine;
+      if (activeEng === "antigravity" || activeEng === "opencode") {
+        setCliModelInput(data.engines[activeEng]?.active_model ?? "");
+      } else {
+        setCliModelInput("");
+      }
+    } catch (e) {
+      setEnginesErr(`No se pudieron cargar motores de IA: ${e}`);
+    } finally {
+      setLoadingEngines(false);
+    }
+  }
+
+  async function pickEngine(engineId: string, model?: string) {
+    setBusyEngine(engineId);
+    setNotice("");
+    try {
+      const res = await api.selectEngine(
+        model !== undefined ? { engine: engineId, model } : { engine: engineId },
+      );
+      await loadEngines(true);
+      props.onDone();
+      const extra =
+        res.active_engine === "antigravity" || res.active_engine === "opencode"
+          ? ` (modelo: ${res.model || "predeterminado"})`
+          : "";
+      setNotice(`Motor de IA actualizado → ${res.active_engine}${extra}`);
+    } catch (e) {
+      setNotice(`Error al cambiar motor: ${e}`);
+    } finally {
+      setBusyEngine(null);
+    }
+  }
+
+  if (tab() === "engine") {
+    void loadEngines(true);
+  }
 
   async function loadModels(provId: string) {
     setLoadingModels(true);
@@ -322,10 +383,13 @@ export function UnifiedSettingsModal(props: {
     setQ("");
     setNotice("");
     if (t === "models") void loadModels(selProv());
+    if (t === "engine") void loadEngines(true);
   }
 
   function navIcon(id: SettingsTab) {
     switch (id) {
+      case "engine":
+        return <IconCpu size={14} />;
       case "provider":
         return <IconSpark size={14} />;
       case "models":
@@ -375,11 +439,11 @@ export function UnifiedSettingsModal(props: {
               <h3 class="text-[15px] font-semibold text-[var(--kt-text-primary)]">{currentNav().label}</h3>
               <p class="text-[12px] text-[var(--kt-text-muted)]">{currentNav().desc}</p>
             </div>
-            <Show when={tab() === "provider" || tab() === "models"}>
+            <Show when={tab() === "provider" || tab() === "models" || tab() === "engine"}>
               <button
-                onClick={() => void loadModels(selProv())}
+                onClick={() => (tab() === "engine" ? void loadEngines(true) : void loadModels(selProv()))}
                 class="flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium text-[var(--kt-text-secondary)] hover:text-[var(--kt-text-primary)] bg-[var(--kt-bg-hover)] hover:bg-[var(--kt-bg-active)] border border-[var(--kt-border-subtle)] rounded-xl transition-all"
-                title="Recargar modelos desde la API del proveedor"
+                title={tab() === "engine" ? "Recargar motores y modelos CLI" : "Recargar modelos desde la API del proveedor"}
               >
                 <IconRefresh size={12} />
                 <span>Recargar</span>
@@ -399,6 +463,160 @@ export function UnifiedSettingsModal(props: {
             <p class="mb-3 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[12px] text-amber-300 animate-fade-in">
               {notice()}
             </p>
+          </Show>
+
+          {/* ── ENGINE ── */}
+          <Show when={tab() === "engine"}>
+            <Show when={enginesErr()}>
+              <p class="mb-3 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/25 text-[12px] text-red-300">
+                {enginesErr()}
+              </p>
+            </Show>
+
+            <Show when={loadingEngines() && !enginesData()}>
+              <p class="text-[12.5px] text-[var(--kt-text-muted)] py-4">Detectando motores de IA y modelos CLI…</p>
+            </Show>
+
+            <Show when={enginesData()}>
+              {(data) => {
+                const activeEng = () => data().active_engine;
+                const orderedIds = ["builtin", "antigravity", "opencode"];
+                const activeCliInfo = () => {
+                  const id = activeEng();
+                  return id === "antigravity" || id === "opencode" ? data().engines[id] : undefined;
+                };
+                return (
+                  <div class="space-y-4">
+                    <div class="space-y-1.5">
+                      <For each={orderedIds}>
+                        {(engId) => {
+                          const info = () => data().engines[engId];
+                          const isActive = () => activeEng() === engId;
+                          const installed = () => Boolean(info()?.installed);
+                          const subtitle = () => {
+                            if (engId === "builtin") {
+                              return `SuperAgent + LiteLLM · modelo: ${info()?.active_model || "default"}`;
+                            }
+                            if (!installed()) return "Binario CLI no encontrado en el PATH";
+                            return `${info()?.binary} · modelo: ${info()?.active_model || "(predeterminado)"}`;
+                          };
+                          return (
+                            <Show when={info()}>
+                              <button
+                                onClick={() => void pickEngine(engId)}
+                                disabled={busyEngine() !== null}
+                                class={`w-full text-left px-3.5 py-3 rounded-xl flex items-center gap-3 transition-all active:scale-[0.99] border ${
+                                  isActive()
+                                    ? "bg-[var(--kt-bg-active)] border-[var(--kt-border-default)]"
+                                    : "border-transparent hover:bg-[var(--kt-bg-hover)]"
+                                }`}
+                              >
+                                <Show
+                                  when={isActive()}
+                                  fallback={<span class="w-2 h-2 rounded-full bg-[var(--kt-text-faint)] opacity-40 shrink-0" />}
+                                >
+                                  <span class="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)] shrink-0" />
+                                </Show>
+                                <div class="flex-1 min-w-0">
+                                  <div class="flex items-center gap-2">
+                                    <span class="text-[13px] text-[var(--kt-text-primary)] font-medium truncate">
+                                      {info()!.name}
+                                    </span>
+                                    <span
+                                      class={`text-[10px] px-1.5 py-0.5 rounded-md font-medium ${
+                                        installed()
+                                          ? "bg-emerald-500/15 text-emerald-400"
+                                          : "bg-amber-500/15 text-amber-300"
+                                      }`}
+                                    >
+                                      {installed() ? "Disponible" : "No instalado"}
+                                    </span>
+                                  </div>
+                                  <p class="text-[11.5px] text-[var(--kt-text-muted)] truncate mt-0.5">{subtitle()}</p>
+                                </div>
+                                <Show when={busyEngine() === engId}>
+                                  <span class="text-[11px] text-[var(--kt-text-muted)]">Aplicando…</span>
+                                </Show>
+                              </button>
+                            </Show>
+                          );
+                        }}
+                      </For>
+                    </div>
+
+                    <Show when={activeCliInfo()}>
+                      {(cli) => (
+                        <div class="pt-3 border-t border-[var(--kt-border-subtle)] space-y-3">
+                          <div>
+                            <h4 class="text-[13px] font-semibold text-[var(--kt-text-primary)]">
+                              Modelo de {cli().name}
+                            </h4>
+                            <p class="text-[11.5px] text-[var(--kt-text-muted)]">
+                              Elige un modelo detectado o deja vacío para usar el predeterminado del CLI.
+                            </p>
+                          </div>
+
+                          <Show when={(cli().models?.length ?? 0) > 0}>
+                            <div class="max-h-48 overflow-y-auto space-y-1 pr-1">
+                              <button
+                                onClick={() => void pickEngine(cli().id, "")}
+                                class={`w-full text-left px-3 py-2 rounded-lg text-[12px] flex items-center justify-between border transition-colors ${
+                                  !cli().active_model
+                                    ? "bg-[var(--kt-bg-active)] border-[var(--kt-border-default)] text-[var(--kt-text-primary)]"
+                                    : "border-transparent text-[var(--kt-text-secondary)] hover:bg-[var(--kt-bg-hover)]"
+                                }`}
+                              >
+                                <span>(Predeterminado del CLI)</span>
+                                <Show when={!cli().active_model}>
+                                  <span class="text-[10px] text-emerald-400 font-medium">Activo</span>
+                                </Show>
+                              </button>
+                              <For each={cli().models ?? []}>
+                                {(m) => {
+                                  const sel = () => cli().active_model === m.id;
+                                  return (
+                                    <button
+                                      onClick={() => void pickEngine(cli().id, m.id)}
+                                      class={`w-full text-left px-3 py-2 rounded-lg text-[12px] flex items-center justify-between gap-2 border transition-colors ${
+                                        sel()
+                                          ? "bg-[var(--kt-bg-active)] border-[var(--kt-border-default)] text-[var(--kt-text-primary)]"
+                                          : "border-transparent text-[var(--kt-text-secondary)] hover:bg-[var(--kt-bg-hover)]"
+                                      }`}
+                                    >
+                                      <span class="truncate font-mono">{m.id}</span>
+                                      <Show when={m.name && m.name !== m.id}>
+                                        <span class="text-[11px] text-[var(--kt-text-muted)] truncate">{m.name}</span>
+                                      </Show>
+                                    </button>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          </Show>
+
+                          <div class="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={cliModelInput()}
+                              onInput={(e) => setCliModelInput(e.currentTarget.value)}
+                              placeholder="Modelo manual (vacío = predeterminado)"
+                              class="flex-1 bg-[var(--kt-bg-input)] border border-[var(--kt-border-subtle)] focus:border-[var(--kt-border-focus)] rounded-xl px-3 py-2 text-[12.5px] text-[var(--kt-text-primary)] placeholder:text-[var(--kt-text-faint)] outline-none font-mono"
+                            />
+                            <button
+                              onClick={() => void pickEngine(cli().id, cliModelInput().trim())}
+                              disabled={busyEngine() !== null}
+                              class="px-3.5 py-2 rounded-xl text-[12px] font-medium bg-[var(--kt-accent)] text-white hover:opacity-90 disabled:opacity-50 transition-opacity"
+                            >
+                              Guardar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+                );
+              }}
+            </Show>
           </Show>
 
           {/* ── PROVIDER ── */}

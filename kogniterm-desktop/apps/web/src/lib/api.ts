@@ -169,9 +169,35 @@ export interface AgentCatalogResponse {
   default: string;
 }
 
+export interface AgentEngineModel {
+  id: string;
+  name: string;
+}
+
+export interface AgentEngineInfo {
+  id: "builtin" | "antigravity" | "opencode" | string;
+  name: string;
+  installed: boolean;
+  binary: string;
+  active_model: string;
+  models?: AgentEngineModel[];
+}
+
+export interface AgentEnginesResponse {
+  active_engine: "builtin" | "antigravity" | "opencode" | string;
+  engines: Record<string, AgentEngineInfo>;
+}
+
 export const api = {
   health: () => req<{ status: string }>("/health"),
   listAgents: () => req<AgentCatalogResponse>("/api/agents"),
+  getEngines: (includeModels = false) =>
+    req<AgentEnginesResponse>(`/api/engines${includeModels ? "?include_models=true" : ""}`),
+  selectEngine: (body: { engine: string; model?: string; scope?: "global" | "project" }) =>
+    req<{ status: string; active_engine: string; model: string }>("/api/engines/select", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   getModels: () => req<AvailableModels>("/models/available"),
   getLLM: () => req<LLMConfig>("/config/llm"),
   setConfig: (key: string, value: unknown, scope: "global" | "project" = "global") =>
